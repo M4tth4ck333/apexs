@@ -27,7 +27,7 @@ class AbstractAPEXSEntity(ABC):
         if self.gamma <= 0:
             raise ValueError("gamma must be > 0.")
         if not isinstance(self.metadata, dict):
-            raise TypeError("metadata must be a dictionary.")
+            raise TypeError("metadata must be a dict.")
         if not isinstance(self.timestamp, datetime):
             raise TypeError("timestamp must be a datetime object.")
 
@@ -268,7 +268,6 @@ class BasePackage(AbstractAPEXSEntity):
 
     def compute_hash(self) -> str:
         with self._lock:
-            dom_hash = self.dom_3d.dom_hash if self.dom_3d else None
             return self.sha256_payload(
                 {
                     "name": self.name,
@@ -276,7 +275,7 @@ class BasePackage(AbstractAPEXSEntity):
                     "source": self.source.value,
                     "build_system": self.build_system.value if self.build_system else None,
                     "sha256": self.sha256,
-                    "dom_hash": dom_hash,
+                    "dom_hash": self.dom_3d.dom_hash if self.dom_3d else None,
                     "marker": self.marker,
                 }
             )
@@ -351,15 +350,3 @@ if __name__ == "__main__":
         abc_source="X:1\nK:C\nC2 E2 G2 c2 |\n",
     )
     print(json.dumps(motif.to_manifest(dims=6), indent=2, ensure_ascii=False))
-
-    dom = GammaDOM3D(coords=np.array([1.0, 2.0, 3.0]), gamma=1.1)
-    pkg = BasePackage(
-        name="apexs-core",
-        version="0.2.0",
-        source=SourceType.GITHUB,
-        build_system=BuildSystem.CMAKE,
-        gamma=1.1,
-        dom_3d=dom,
-    )
-    dom.compute_dom3d_hash(pkg.name, pkg.version, pkg.timestamp.isoformat())
-    print(json.dumps(pkg.to_manifest(dims=6), indent=2, ensure_ascii=False))
