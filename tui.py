@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import curses
 import asyncio
 import csv
 import hashlib
@@ -315,3 +316,183 @@ class BasePackage:
     def __repr__(self) -> str:
         src = self.source.value if isinstance(self.source, Enum) else self.source
         return f"<BasePackage {self.name} v{self.version} ({src})>"
+class PackageTUI:
+    def __init__(self, packages: list[BasePackage] | None = None) -> None:
+        self.packages: list[BasePackage] = packages if packages is not None else []
+        self.selected: int = 0
+        self.status: str = "Bereit. [a] Neu  [h] SHA256  [b] Build  [j] JSON  [c] CSV  [d] Details  [q] Beenden"
+
+    def run(self) -> None:
+        curses.wrapper(self._loop)
+
+    def _safe_addstr(self, win: Any, y: int, x: int, text: str, attr: int = curses.A_NORMAL) -> None:
+        h, w = win.getmaxyx()
+        if y < 0 or y >= h or x < 0 or x >= w:
+            return
+        try:
+            win.addstr(y, x, text[: max(0, w - x - 1)], attr)
+        except curses.error:
+            pass
+
+    def _prompt(self, stdscr: Any, prompt_text: str) -> str:
+        curses.echo()
+        curses.curs_set(1)
+        h, w = stdscr.getmaxyx()
+        win_y = max(0, h - 1)
+        stdscr.move(win_y, 0)
+        stdscr.clrtoeol()
+        self._safe_addstr(stdscr, win_y, 1, prompt_text)
+        stdscr.refresh()
+        raw = stdscr.getstr(win_y, min(len(prompt_text) + 2, max(1, w - 2)), 200)
+        curses.noecho()
+        curses.curs_set(0)
+        return raw.decode("utf-8", errors="replace").strip()
+
+    def _loop(self, stdscr: Any) -> None:
+        curses.curs_set(0)
+        stdscr.keypad(True)
+
+        while True:
+            stdscr.erase()
+            height, width = stdscr.getmaxyx()
+
+            title = " APEXS Package TUI "
+            self._safe_addstr(stdscr, 0, 0, title.ljust(max(1, width - 1)), curses.A_REVERSE)
+            self._safe_addstr(stdscr, 1, 0, "-" * max(1, width - 1))
+
+            list_top = 2
+            list_bottom = max(list_top + 1, height - 3)
+            visible_rows = list_bottom - list_top
+
+            if not self.packages:
+                self._safe_addstr(stdscr, list_top, 2, "Keine Pakete vorhanden. [a] Neues Paket anlegen.")
+            else:
+                self.selected = max(0, min(self.selected, len(self.packages) - 1))
+                start_idx = max(0, self.selected - visible_rows + 1) if self.selected >= visible_rows else 0
+                for offset in range(visible_rows):
+                    idx = start_idx + offset
+                    if idx >= len(self.packages):
+                        break
+                    pkg = self.packages[idx]
+                    bs = pkg.build_system.value if pkg.build_system else "-"
+                    sha = (pkg.sha256[:12] + "…") if pkg.sha256 else "no-sha256"
+                    line = f"{pkg.name} v{pkg.version} | {pkg.source.value} | build={bs} | {sha}"
+                    attr = curses.A_REVERSE if idx == self.selected else curses.A_NORMAL
+                    self._safe_addstr(stdscr, list_top + offset, 1, line.ljust(max(1, width - 2)), attr)
+
+            if height >= 3:
+                self._safe_addstr(stdscr, height - 2, 0, "-" * max(1, width - 1))
+                self._safe_addstr(stdscr, height - 1, 1, self.status[: max(1, width - 2)])
+
+            stdscr.refresh()
+            key = stdscr.getch()
+
+            if key in (ord("q"), ord("Q")):
+                break
+            elif key in (curses.KEY_UP, ord("k")) and self.packages:
+                self.selected = (self.selected - 1) % len(self.packages)
+            elif key in (curses.KEY_DOWN, ord("j")) and self.packages:
+                self.selected = (self.selected + 1) % len(self.packages)
+            elif key in (ord("a"), ord("A")):
+                self._action_add_package(stdscr)
+            elif key in (ord("h"), ord("H")):
+                self._action_hash_selected()
+            elif key in (ord("b"), ord("B")):
+                self._action_build_selected()
+            elif key in (ord("j_exp"),):
+                pass
+            elif key in (ord("e"), ord("E")):
+                self._action_export_json(stdscr)
+            elif key in (ord("c"), ord("C")):
+                self._action_export_csv(stdscr)
+            elif key in (ord("d"), ord("D"), 10, 13, curses.KEY_ENTER):
+                self._action_show_details(stdscr)
+
+    def _current_package(self) -> BasePackage | None:
+        if not self.packages:
+            self.status = "Kein Paket ausgewählt."
+            return None
+        return self.packages[self.selected]
+
+    def _action_add_package(self, stdscr: Any) -> None:
+        name = self._prompt(stdscr, "Paketname:")
+        version = self._prompt(stdscr, "Version:")
+        source = self._prompt(stdscr, "Source (deb/rpm/pacman/pypi/github/local/git/http):")
+        build_raw = self._prompt(stdscr, "Build-System (optional):")
+        path_raw = self._prompt(stdscr, "Pfad (optional):")
+        if not name or not version or not source:
+            self.status = "Abgebrochen: Name, Version und Source sind Pflicht."
+            return
+        try:
+            pkg = BasePackage(
+                name=name,
+                version=version,
+                source=source,
+                filepath=Path(path_raw) if path_raw else None,
+                build_system=build_raw or None,
+                timestamp=datetime.now(timezone.utc),
+            )
+            self.packages.append(pkg)
+            self.selected = len(self.packages) - 1
+            self.status = f"Paket '{pkg.name}' angelegt."
+        except Exception as exc:
+            self.status = f"Fehler: {exc}"
+
+    def _action_hash_selected(self) -> None:
+        pkg = self._current_package()
+        if not pkg:
+            return
+        try:
+            digest = asyncio.run(pkg.calculate_sha256(force=True))
+            self.status = f"SHA256: {digest[:16]}…" if digest else f"Keine gültige Datei für '{pkg.name}'."
+        except Exception as exc:
+            self.status = f"SHA256-Fehler: {exc}"
+
+    def _action_build_selected(self) -> None:
+        pkg = self._current_package()
+        if not pkg:
+            return
+        try:
+            asyncio.run(pkg.build())
+            self.status = f"Build für '{pkg.name}' erfolgreich."
+        except Exception as exc:
+            self.status = f"Build-Fehler: {exc}"
+
+    def _action_export_json(self, stdscr: Any) -> None:
+        if not self.packages:
+            self.status = "Keine Pakete zum Exportieren."
+            return
+        target = self._prompt(stdscr, "JSON-Datei [packages.json]:") or "packages.json"
+        try:
+            BasePackage.export_to_json(self.packages, Path(target))
+            self.status = f"JSON exportiert: {target}"
+        except Exception as exc:
+            self.status = f"Export-Fehler: {exc}"
+
+    def _action_export_csv(self, stdscr: Any) -> None:
+        if not self.packages:
+            self.status = "Keine Pakete zum Exportieren."
+            return
+        target = self._prompt(stdscr, "CSV-Datei [packages.csv]:") or "packages.csv"
+        try:
+            BasePackage.export_to_csv(self.packages, Path(target))
+            self.status = f"CSV exportiert: {target}"
+        except Exception as exc:
+            self.status = f"Export-Fehler: {exc}"
+
+    def _action_show_details(self, stdscr: Any) -> None:
+        pkg = self._current_package()
+        if not pkg:
+            return
+        stdscr.erase()
+        h, w = stdscr.getmaxyx()
+        self._safe_addstr(stdscr, 0, 0, f" {pkg.name} v{pkg.version} ".ljust(max(1, w - 1)), curses.A_REVERSE)
+        for idx, line in enumerate(pkg.to_json().splitlines()[: max(1, h - 3)], start=1):
+            self._safe_addstr(stdscr, idx, 1, line[: max(1, w - 2)])
+        self._safe_addstr(stdscr, max(1, h - 1), 1, "Taste drücken zum Zurückkehren...")
+        stdscr.refresh()
+        stdscr.getch()
+
+
+if __name__ == "__main__":
+    PackageTUI().run()
