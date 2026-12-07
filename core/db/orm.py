@@ -7,6 +7,92 @@ from pathlib import Path
 import threading
 from typing import Any, Dict, List, Optional, Union
 import numpy as np
+from __future__ import annotations
+from abc import ABC, abstractmethod
+@dataclass
+class AbstractAPEXSEntity(ABC):
+    name: str
+    gamma: float = 1.0
+    marker: str = "Z;CCCCC0N*UTC"
+    timestamp: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+    metadata: Dict[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if not self.name or not isinstance(self.name, str):
+            raise ValueError("name must be a non-empty string.")
+        if self.gamma <= 0:
+            raise ValueError("gamma must be > 0.")
+
+    @abstractmethod
+    def compute_hash(self) -> str:
+        """Berechnet den kanonischen Hash der Entität."""
+
+    @abstractmethod
+    def to_vector(self, dims: int = 8) -> np.ndarray:
+        """Liefert den gamma-skalierten NumPy-Signaturvektor."""
+
+    def sha256_payload(self, payload: Any) -> str:
+        raw = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        return hashlib.sha256(raw).hexdigest()
+
+    def apply_gamma(self, vec: np.ndarray) -> np.ndarray:
+        arr = np.asarray(vec, dtype=np.float64)
+        return np.sign(arr) * (np.abs(arr) ** self.gamma)
+
+    def to_manifest(self, dims: int = 8) -> Dict[str, Any]:
+        return {
+            "kind": self.__class__.__name__,
+            "name": self.name,
+            "marker": self.marker,
+            "gamma": float(self.gamma),
+            "timestamp": self.timestamp.isoformat(),
+            "hash": self.compute_hash(),
+            "vector": self.to_vector(dims=dims).tolist(),
+            "metadata": dict(self.metadata),
+        }
+
+
+@dataclass
+class ABCNotationEntity(AbstractAPEXSEntity):
+    abc_source: str = ""
+    order_sensitive: bool = True
+
+    def compute_hash(self) -> str:
+        lines = [
+            line.strip()
+            for line in self.abc_source.splitlines()
+            if line.strip() and not line.strip().startswith("%")
+        ]
+        if not self.order_sensitive:
+            lines.sort()
+        return self.sha256_payload({
+            "name": self.name,
+            "marker": self.marker,
+            "order_sensitive": self.order_sensitive,
+            "lines": lines,
+        })
+
+    def to_vector(self, dims: int = 8) -> np.ndarray:
+        vec = np.zeros(dims, dtype=np.float64)
+        for idx, ch in enumerate(self.abc_source):
+            if ch.isspace():
+                continue
+            slot = (ord(ch) + idx) % dims
+            vec[slot] += 1.0
+        norm = float(np.linalg.norm(vec))
+        if norm > 0:
+            vec /= norm
+        return self.apply_gamma(vec)
+
+
+if __name__ == "__main__":
+    motif = ABCNotationEntity(
+        name="motif_c_major",
+        gamma=1.25,
+        abc_source="X:1\nK:C\nC2 E2 G2 c2 |\n",
+    )
+    print(json.dumps(motif.to_manifest(dims=6), indent=2, ensure_ascii=False))
+
 @dataclass
 class GammaDOM3D:
     coords: np.ndarray = field(default_factory=lambda: np.zeros(3, dtype=np.float64))
