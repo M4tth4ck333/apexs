@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-import curses
 import asyncio
 import csv
+import curses
 import hashlib
 import json
 import logging
@@ -295,8 +295,13 @@ class BasePackage:
         test_c = self.filepath / "temp_test.c"
         test_out = self.filepath / "temp_test_output"
         try:
-            test_c.write_text('#include <stdio.h>\nint main(void){printf("ok\\n");return 0;}\n', encoding="utf-8")
-            out, err = await self._run_cmd(tcc_bin, str(test_c), "-o", str(test_out), cwd=self.filepath)
+            test_c.write_text(
+                '#include <stdio.h>\nint main(void){printf("ok\\n");return 0;}\n',
+                encoding="utf-8",
+            )
+            out, err = await self._run_cmd(
+                tcc_bin, str(test_c), "-o", str(test_out), cwd=self.filepath
+            )
             if out:
                 logging.info("[tcc:%s] %s", self.name, out)
             if err:
@@ -308,7 +313,9 @@ class BasePackage:
     async def _build_pip_install(self) -> None:
         if not self.filepath or not self.filepath.is_dir():
             raise RuntimeError(f"Missing source directory for '{self.name}'.")
-        await self._run_cmd(sys.executable, "-m", "pip", "install", "--no-build-isolation", str(self.filepath))
+        await self._run_cmd(
+            sys.executable, "-m", "pip", "install", "--no-build-isolation", str(self.filepath)
+        )
         exe = shutil.which(self.name)
         if exe:
             self.set_metadata("installed_executable", exe)
@@ -316,16 +323,36 @@ class BasePackage:
     def __repr__(self) -> str:
         src = self.source.value if isinstance(self.source, Enum) else self.source
         return f"<BasePackage {self.name} v{self.version} ({src})>"
+
+
 class PackageTUI:
     def __init__(self, packages: list[BasePackage] | None = None) -> None:
         self.packages: list[BasePackage] = packages if packages is not None else []
         self.selected: int = 0
-        self.status: str = "Bereit. [a] Neu  [h] SHA256  [b] Build  [j] JSON  [c] CSV  [d] Details  [q] Beenden"
+        self.filter_text: str = ""
+        self.status: str = (
+            "[a] Neu  [m] Meta  [f] Filter  [h] SHA256  [b] Build  [e] JSON  [c] CSV  [d] Details  [q] Quit"
+        )
 
     def run(self) -> None:
         curses.wrapper(self._loop)
 
-    def _safe_addstr(self, win: Any, y: int, x: int, text: str, attr: int = curses.A_NORMAL) -> None:
+    def _filtered_packages(self) -> list[BasePackage]:
+        needle = self.filter_text.strip().lower()
+        if not needle:
+            return self.packages
+        return [
+            p
+            for p in self.packages
+            if needle in p.name.lower()
+            or needle in p.version.lower()
+            or needle in p.source.value.lower()
+            or (p.build_system and needle in p.build_system.value.lower())
+        ]
+
+    def _safe_addstr(
+        self, win: Any, y: int, x: int, text: str, attr: int = curses.A_NORMAL
+    ) -> None:
         h, w = win.getmaxyx()
         if y < 0 or y >= h or x < 0 or x >= w:
             return
@@ -348,6 +375,14 @@ class PackageTUI:
         curses.curs_set(0)
         return raw.decode("utf-8", errors="replace").strip()
 
+    def _current_package(self) -> BasePackage | None:
+        view = self._filtered_packages()
+        if not view:
+            self.status = "Kein passendes Paket ausgewählt."
+            return None
+        self.selected = max(0, min(self.selected, len(view) - 1))
+        return view[self.selected]
+
     def _loop(self, stdscr: Any) -> None:
         curses.curs_set(0)
         stdscr.keypad(True)
@@ -355,8 +390,10 @@ class PackageTUI:
         while True:
             stdscr.erase()
             height, width = stdscr.getmaxyx()
+            view = self._filtered_packages()
 
-            title = " APEXS Package TUI "
+            filter_info = f" | Filter: '{self.filter_text}'" if self.filter_text else ""
+            title = f" APEXS Package TUI ({len(view)}/{len(self.packages)}){filter_info} "
             self._safe_addstr(stdscr, 0, 0, title.ljust(max(1, width - 1)), curses.A_REVERSE)
             self._safe_addstr(stdscr, 1, 0, "-" * max(1, width - 1))
 
@@ -364,21 +401,35 @@ class PackageTUI:
             list_bottom = max(list_top + 1, height - 3)
             visible_rows = list_bottom - list_top
 
-            if not self.packages:
-                self._safe_addstr(stdscr, list_top, 2, "Keine Pakete vorhanden. [a] Neues Paket anlegen.")
+            if not view:
+                msg = (
+                    "Kein Paket mit aktuellem Filter. [f] Filter ändern/löschen."
+                    if self.filter_text
+                    else "Keine Pakete vorhanden. [a] Neues Paket anlegen."
+                )
+                self._safe_addstr(stdscr, list_top, 2, msg)
             else:
-                self.selected = max(0, min(self.selected, len(self.packages) - 1))
-                start_idx = max(0, self.selected - visible_rows + 1) if self.selected >= visible_rows else 0
+                self.selected = max(0, min(self.selected, len(view) - 1))
+                start_idx = (
+                    max(0, self.selected - visible_rows + 1)
+                    if self.selected >= visible_rows
+                    else 0
+                )
                 for offset in range(visible_rows):
                     idx = start_idx + offset
-                    if idx >= len(self.packages):
+                    if idx >= len(view):
                         break
-                    pkg = self.packages[idx]
+                    pkg = view[idx]
                     bs = pkg.build_system.value if pkg.build_system else "-"
                     sha = (pkg.sha256[:12] + "…") if pkg.sha256 else "no-sha256"
-                    line = f"{pkg.name} v{pkg.version} | {pkg.source.value} | build={bs} | {sha}"
+                    line = (
+                        f"{pkg.name} v{pkg.version} | {pkg.source.value} | "
+                        f"build={bs} | {sha}"
+                    )
                     attr = curses.A_REVERSE if idx == self.selected else curses.A_NORMAL
-                    self._safe_addstr(stdscr, list_top + offset, 1, line.ljust(max(1, width - 2)), attr)
+                    self._safe_addstr(
+                        stdscr, list_top + offset, 1, line.ljust(max(1, width - 2)), attr
+                    )
 
             if height >= 3:
                 self._safe_addstr(stdscr, height - 2, 0, "-" * max(1, width - 1))
@@ -389,18 +440,26 @@ class PackageTUI:
 
             if key in (ord("q"), ord("Q")):
                 break
-            elif key in (curses.KEY_UP, ord("k")) and self.packages:
-                self.selected = (self.selected - 1) % len(self.packages)
-            elif key in (curses.KEY_DOWN, ord("j")) and self.packages:
-                self.selected = (self.selected + 1) % len(self.packages)
+            elif key in (curses.KEY_UP, ord("k")) and view:
+                self.selected = (self.selected - 1) % len(view)
+            elif key in (curses.KEY_DOWN, ord("j")) and view:
+                self.selected = (self.selected + 1) % len(view)
             elif key in (ord("a"), ord("A")):
                 self._action_add_package(stdscr)
+            elif key in (ord("m"), ord("M")):
+                self._action_set_metadata(stdscr)
+            elif key in (ord("f"), ord("F")):
+                self.filter_text = self._prompt(stdscr, "Filter (leer = alle):")
+                self.selected = 0
+                self.status = (
+                    f"Filter gesetzt: '{self.filter_text}'"
+                    if self.filter_text
+                    else "Filter zurückgesetzt."
+                )
             elif key in (ord("h"), ord("H")):
                 self._action_hash_selected()
             elif key in (ord("b"), ord("B")):
                 self._action_build_selected()
-            elif key in (ord("j_exp"),):
-                pass
             elif key in (ord("e"), ord("E")):
                 self._action_export_json(stdscr)
             elif key in (ord("c"), ord("C")):
@@ -408,17 +467,13 @@ class PackageTUI:
             elif key in (ord("d"), ord("D"), 10, 13, curses.KEY_ENTER):
                 self._action_show_details(stdscr)
 
-    def _current_package(self) -> BasePackage | None:
-        if not self.packages:
-            self.status = "Kein Paket ausgewählt."
-            return None
-        return self.packages[self.selected]
-
     def _action_add_package(self, stdscr: Any) -> None:
         name = self._prompt(stdscr, "Paketname:")
         version = self._prompt(stdscr, "Version:")
         source = self._prompt(stdscr, "Source (deb/rpm/pacman/pypi/github/local/git/http):")
-        build_raw = self._prompt(stdscr, "Build-System (optional):")
+        build_raw = self._prompt(
+            stdscr, "Build-System (optional, z.B. cmake/make/tcc_build/pip):"
+        )
         path_raw = self._prompt(stdscr, "Pfad (optional):")
         if not name or not version or not source:
             self.status = "Abgebrochen: Name, Version und Source sind Pflicht."
@@ -433,10 +488,25 @@ class PackageTUI:
                 timestamp=datetime.now(timezone.utc),
             )
             self.packages.append(pkg)
-            self.selected = len(self.packages) - 1
+            self.selected = max(0, len(self._filtered_packages()) - 1)
             self.status = f"Paket '{pkg.name}' angelegt."
         except Exception as exc:
             self.status = f"Fehler: {exc}"
+
+    def _action_set_metadata(self, stdscr: Any) -> None:
+        pkg = self._current_package()
+        if not pkg:
+            return
+        key = self._prompt(stdscr, "Meta-Key (z.B. repo_url, github_user, clone_path):")
+        if not key:
+            self.status = "Metadaten-Eingabe abgebrochen."
+            return
+        val = self._prompt(stdscr, f"Wert für '{key}':")
+        try:
+            pkg.set_metadata(key, val)
+            self.status = f"Meta '{key}' für '{pkg.name}' gesetzt."
+        except Exception as exc:
+            self.status = f"Meta-Fehler: {exc}"
 
     def _action_hash_selected(self) -> None:
         pkg = self._current_package()
@@ -444,7 +514,11 @@ class PackageTUI:
             return
         try:
             digest = asyncio.run(pkg.calculate_sha256(force=True))
-            self.status = f"SHA256: {digest[:16]}…" if digest else f"Keine gültige Datei für '{pkg.name}'."
+            self.status = (
+                f"SHA256: {digest[:16]}…"
+                if digest
+                else f"Keine gültige Datei für '{pkg.name}'."
+            )
         except Exception as exc:
             self.status = f"SHA256-Fehler: {exc}"
 
@@ -486,7 +560,9 @@ class PackageTUI:
             return
         stdscr.erase()
         h, w = stdscr.getmaxyx()
-        self._safe_addstr(stdscr, 0, 0, f" {pkg.name} v{pkg.version} ".ljust(max(1, w - 1)), curses.A_REVERSE)
+        self._safe_addstr(
+            stdscr, 0, 0, f" {pkg.name} v{pkg.version} ".ljust(max(1, w - 1)), curses.A_REVERSE
+        )
         for idx, line in enumerate(pkg.to_json().splitlines()[: max(1, h - 3)], start=1):
             self._safe_addstr(stdscr, idx, 1, line[: max(1, w - 2)])
         self._safe_addstr(stdscr, max(1, h - 1), 1, "Taste drücken zum Zurückkehren...")
