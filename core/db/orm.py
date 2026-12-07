@@ -6,17 +6,94 @@ import json
 from pathlib import Path
 import threading
 from typing import Any, Dict, List, Optional, Union
+import numpy as np
+@dataclass
+class GammaDOM3D:
+    coords: np.ndarray = field(default_factory=lambda: np.zeros(3, dtype=np.float64))
+    gamma: float = 1.0
+    marker: str = "Z;CCCCC0N*UTC"
+    dom_hash: Optional[str] = None
+    spectral_vector: Optional[np.ndarray] = None
+
+    def __post_init__(self) -> None:
+        arr = np.asarray(self.coords, dtype=np.float64)
+        if arr.shape != (3,):
+            raise ValueError(f"coords must have shape (3,), got {arr.shape}")
+        self.coords = arr
+
+        if self.gamma <= 0:
+            raise ValueError("gamma must be > 0")
+
+        if self.spectral_vector is not None:
+            self.spectral_vector = np.asarray(self.spectral_vector, dtype=np.float64)
+
+    def gamma_scaled_coords(self) -> np.ndarray:
+        """Vorzeichenerhaltende Gamma-Skalierung der 3D-DOM-Koordinaten."""
+        return np.sign(self.coords) * (np.abs(self.coords) ** self.gamma)
+
+    def compute_dom3d_hash(
+        self,
+        package_name: str,
+        version: str,
+        utc_iso: str,
+        cycle_weights: Optional[Union[List[float], np.ndarray]] = None,
+    ) -> str:
+        scaled = self.gamma_scaled_coords()
+        weights = (
+            np.asarray(cycle_weights, dtype=np.float64)
+            if cycle_weights is not None
+            else np.ones(3, dtype=np.float64)
+        )
+        # Spektraler Basisvektor aus 3D-Koordinaten und Gewichtungsvektor
+        spec = np.concatenate([scaled, weights])
+        self.spectral_vector = spec
+
+        payload = {
+            "name": package_name,
+            "version": version,
+            "utc": utc_iso,
+            "marker": self.marker,
+            "gamma": float(self.gamma),
+            "coords_raw": np.round(self.coords, 8).tolist(),
+            "coords_gamma": np.round(scaled, 8).tolist(),
+            "spectral_vector": np.round(spec, 8).tolist(),
+        }
+        raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        self.dom_hash = hashlib.sha256(raw).hexdigest()
+        return self.dom_hash
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "coords": self.coords.tolist(),
+            "coords_gamma": self.gamma_scaled_coords().tolist(),
+            "gamma": float(self.gamma),
+            "marker": self.marker,
+            "dom_hash": self.dom_hash,
+            "spectral_vector": self.spectral_vector.tolist() if self.spectral_vector is not None else None,
+        }
 
 
+def cosine_similarity_np(a: np.ndarray, b: np.ndarray) -> float:
+    va = np.asarray(a, dtype=np.float64).ravel()
+    vb = np.asarray(b, dtype=np.float64).ravel()
+    denom = float(np.linalg.norm(va) * np.linalg.norm(vb))
+    if denom == 0.0:
+        return 0.0
+    return float(np.clip(np.dot(va, vb) / denom, -1.0, 1.0))
 class SourceType(str, Enum):
     DEB = "deb"
     RPM = "rpm"
     PACMAN = "pacman"
     PYPI = "pypi"
     GITHUB = "github"
+    GIT = "git"
+    HTTP = "http"
     LOCAL = "local"
     HOMEBREW = "homebrew"
     CHROMEBREW = "chromebrew"
+    MAGNET = "magnet"
+    IPV8 = "ipv8"
+    OCI = "oci"
 
 
 class BuildSystem(str, Enum):
@@ -28,8 +105,16 @@ class BuildSystem(str, Enum):
     SCONS = "scons"
     WAF = "waf"
     SETUPTOOLS = "setuptools"
+    POETRY = "poetry"
+    PIP = "pip"
+    GO = "go"
+    CARGO = "cargo"
     BREW = "brew"
     CREW = "crew"
+    ALIEN = "alien"
+    ZDLC = "zdlc"
+    DOCKER = "docker"
+    CUSTOM = "custom"
 
 
 @dataclass
