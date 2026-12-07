@@ -1,0 +1,37 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "apexs"
+version = "0.2.0"
+description = "Modular package manager and build/DOM/ABC framework for APEXS"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [
+  { name = "Jan Schroeder" }
+]
+dependencies = [
+  "numpy>=1.26.0",
+]
+
+[project.optional-dependencies]
+ipython = [
+  "ipython>=8.20.0",
+]
+dev = [
+  "pytest>=8.0.0",
+]
+
+[project.scripts]
+apexs-tui = "apexs.tui:main"
+apexs-gui = "apexs.gui:main"
+
+[project.urls]
+Homepage = "https://v1rtu4lyz1um.com/"
+Repository = "https://github.com/M4tth4ck333/apexs"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["apexs*"]
