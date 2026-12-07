@@ -2,3 +2,8 @@ enum
 hashlib
 json
 python3 => pypy3.5
+# Kern-Vektor-, DOM- und Spektralberechnung
+numpy>=1.26.0
+
+# Optional: Interaktive IPython-Konsole aus der Tkinter-GUI heraus
+ipython>=8.20.0
