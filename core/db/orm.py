@@ -1,3 +1,6 @@
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
@@ -6,9 +9,10 @@ import json
 from pathlib import Path
 import threading
 from typing import Any, Dict, List, Optional, Union
+
 import numpy as np
-from __future__ import annotations
-from abc import ABC, abstractmethod
+
+
 @dataclass
 class AbstractAPEXSEntity(ABC):
     name: str
@@ -22,6 +26,10 @@ class AbstractAPEXSEntity(ABC):
             raise ValueError("name must be a non-empty string.")
         if self.gamma <= 0:
             raise ValueError("gamma must be > 0.")
+        if not isinstance(self.metadata, dict):
+            raise TypeError("metadata must be a dictionary.")
+        if not isinstance(self.timestamp, datetime):
+            raise TypeError("timestamp must be a datetime object.")
 
     @abstractmethod
     def compute_hash(self) -> str:
@@ -32,7 +40,12 @@ class AbstractAPEXSEntity(ABC):
         """Liefert den gamma-skalierten NumPy-Signaturvektor."""
 
     def sha256_payload(self, payload: Any) -> str:
-        raw = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        raw = json.dumps(
+            payload,
+            sort_keys=True,
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ).encode("utf-8")
         return hashlib.sha256(raw).hexdigest()
 
     def apply_gamma(self, vec: np.ndarray) -> np.ndarray:
@@ -65,12 +78,14 @@ class ABCNotationEntity(AbstractAPEXSEntity):
         ]
         if not self.order_sensitive:
             lines.sort()
-        return self.sha256_payload({
-            "name": self.name,
-            "marker": self.marker,
-            "order_sensitive": self.order_sensitive,
-            "lines": lines,
-        })
+        return self.sha256_payload(
+            {
+                "name": self.name,
+                "marker": self.marker,
+                "order_sensitive": self.order_sensitive,
+                "lines": lines,
+            }
+        )
 
     def to_vector(self, dims: int = 8) -> np.ndarray:
         vec = np.zeros(dims, dtype=np.float64)
@@ -84,14 +99,6 @@ class ABCNotationEntity(AbstractAPEXSEntity):
             vec /= norm
         return self.apply_gamma(vec)
 
-
-if __name__ == "__main__":
-    motif = ABCNotationEntity(
-        name="motif_c_major",
-        gamma=1.25,
-        abc_source="X:1\nK:C\nC2 E2 G2 c2 |\n",
-    )
-    print(json.dumps(motif.to_manifest(dims=6), indent=2, ensure_ascii=False))
 
 @dataclass
 class GammaDOM3D:
@@ -130,7 +137,6 @@ class GammaDOM3D:
             if cycle_weights is not None
             else np.ones(3, dtype=np.float64)
         )
-        # Spektraler Basisvektor aus 3D-Koordinaten und Gewichtungsvektor
         spec = np.concatenate([scaled, weights])
         self.spectral_vector = spec
 
@@ -166,6 +172,8 @@ def cosine_similarity_np(a: np.ndarray, b: np.ndarray) -> float:
     if denom == 0.0:
         return 0.0
     return float(np.clip(np.dot(va, vb) / denom, -1.0, 1.0))
+
+
 class SourceType(str, Enum):
     DEB = "deb"
     RPM = "rpm"
@@ -204,26 +212,19 @@ class BuildSystem(str, Enum):
 
 
 @dataclass
-class BasePackage:
-    name: str
-    version: str
-    source: Union[str, SourceType]
+class BasePackage(AbstractAPEXSEntity):
+    version: str = "0.1.0"
+    source: Union[str, SourceType] = SourceType.LOCAL
     filepath: Optional[Path] = None
     build_system: Optional[Union[str, BuildSystem]] = None
     sha256: Optional[str] = None
-    timestamp: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
-    metadata: Dict[str, Any] = field(default_factory=dict)
+    dom_3d: Optional[GammaDOM3D] = None
     _lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False, compare=False)
 
-    def __post_init__(self):
-        if not self.name or not isinstance(self.name, str):
-            raise ValueError("Package name must be a non-empty string.")
+    def __post_init__(self) -> None:
+        super().__post_init__()
         if not self.version or not isinstance(self.version, str):
             raise ValueError("Version must be a non-empty string.")
-        if not isinstance(self.metadata, dict):
-            raise TypeError("Metadata must be a dictionary.")
-        if not isinstance(self.timestamp, datetime):
-            raise TypeError("Timestamp must be a datetime object.")
 
         if isinstance(self.source, str):
             self.source = SourceType(self.source.lower())
@@ -238,6 +239,9 @@ class BasePackage:
                 self.build_system = BuildSystem(self.build_system.lower())
             elif not isinstance(self.build_system, BuildSystem):
                 raise TypeError("build_system must be a string or BuildSystem Enum.")
+
+        if self.dom_3d is not None and not isinstance(self.dom_3d, GammaDOM3D):
+            raise TypeError("dom_3d must be a GammaDOM3D instance.")
 
     def set_metadata(self, key: str, value: Any) -> None:
         if not isinstance(key, str):
@@ -262,6 +266,35 @@ class BasePackage:
             self.sha256 = digest.hexdigest()
             return self.sha256
 
+    def compute_hash(self) -> str:
+        with self._lock:
+            dom_hash = self.dom_3d.dom_hash if self.dom_3d else None
+            return self.sha256_payload(
+                {
+                    "name": self.name,
+                    "version": self.version,
+                    "source": self.source.value,
+                    "build_system": self.build_system.value if self.build_system else None,
+                    "sha256": self.sha256,
+                    "dom_hash": dom_hash,
+                    "marker": self.marker,
+                }
+            )
+
+    def to_vector(self, dims: int = 8) -> np.ndarray:
+        with self._lock:
+            if self.dom_3d and self.dom_3d.spectral_vector is not None:
+                base = np.asarray(self.dom_3d.spectral_vector, dtype=np.float64).ravel()
+            elif self.dom_3d:
+                base = self.dom_3d.gamma_scaled_coords()
+            else:
+                base = np.ones(3, dtype=np.float64)
+
+            vec = np.zeros(dims, dtype=np.float64)
+            usable = min(dims, base.size)
+            vec[:usable] = base[:usable]
+            return self.apply_gamma(vec)
+
     def to_dict(self) -> Dict[str, Any]:
         with self._lock:
             return {
@@ -273,7 +306,10 @@ class BasePackage:
                     self.build_system.value if isinstance(self.build_system, Enum) else self.build_system
                 ),
                 "sha256": self.sha256,
+                "marker": self.marker,
+                "gamma": float(self.gamma),
                 "timestamp": self.timestamp.isoformat(),
+                "dom_3d": self.dom_3d.to_dict() if self.dom_3d else None,
                 "metadata": dict(self.metadata),
             }
 
@@ -283,6 +319,7 @@ class BasePackage:
     def to_csv_dict(self, meta_prefix: str = "meta_") -> Dict[str, Any]:
         base = self.to_dict()
         meta = base.pop("metadata", {})
+        dom = base.pop("dom_3d", None) or {}
         row: Dict[str, Any] = {
             "name": base["name"],
             "version": base["version"],
@@ -290,6 +327,7 @@ class BasePackage:
             "build_system": base["build_system"] or "",
             "filepath": base["filepath"] or "",
             "sha256": base["sha256"] or "",
+            "dom_hash": dom.get("dom_hash", ""),
             "timestamp": base["timestamp"],
         }
         for key, value in meta.items():
@@ -304,3 +342,24 @@ class BasePackage:
     def __repr__(self) -> str:
         src = self.source.value if isinstance(self.source, Enum) else self.source
         return f"<BasePackage {self.name} v{self.version} ({src})>"
+
+
+if __name__ == "__main__":
+    motif = ABCNotationEntity(
+        name="motif_c_major",
+        gamma=1.25,
+        abc_source="X:1\nK:C\nC2 E2 G2 c2 |\n",
+    )
+    print(json.dumps(motif.to_manifest(dims=6), indent=2, ensure_ascii=False))
+
+    dom = GammaDOM3D(coords=np.array([1.0, 2.0, 3.0]), gamma=1.1)
+    pkg = BasePackage(
+        name="apexs-core",
+        version="0.2.0",
+        source=SourceType.GITHUB,
+        build_system=BuildSystem.CMAKE,
+        gamma=1.1,
+        dom_3d=dom,
+    )
+    dom.compute_dom3d_hash(pkg.name, pkg.version, pkg.timestamp.isoformat())
+    print(json.dumps(pkg.to_manifest(dims=6), indent=2, ensure_ascii=False))
