@@ -1,6 +1,9 @@
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
 import asyncio
 import csv
-from dataclasses import dataclass, field, asdict
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
 import hashlib
@@ -9,7 +12,10 @@ import logging
 from pathlib import Path
 import shutil
 import sys
+import threading
 from typing import Any, Dict, List, Optional, Union
+
+import numpy as np
 
 LOG_FILE = "package_manager.log"
 DEFAULT_LOG_LEVEL = logging.INFO
@@ -26,6 +32,9 @@ class SourceType(str, Enum):
     HTTP = "http"
     HOMEBREW = "homebrew"
     CHROMEBREW = "chromebrew"
+    MAGNET = "magnet"
+    IPV8 = "ipv8"
+    OCI = "oci"
 
 
 class BuildSystem(str, Enum):
@@ -43,6 +52,10 @@ class BuildSystem(str, Enum):
     CARGO = "cargo"
     BREW = "brew"
     CREW = "crew"
+    ALIEN = "alien"
+    ZDLC = "zdlc"
+    DOCKER = "docker"
+    CUSTOM = "custom"
 
 
 def _resolve_binary(name: str, fallbacks: Optional[List[str]] = None) -> str:
@@ -56,33 +69,113 @@ def _resolve_binary(name: str, fallbacks: Optional[List[str]] = None) -> str:
 
 
 @dataclass
-class BasePackage:
+class AbstractAPEXSEntity(ABC):
     name: str
-    version: str
-    source: Union[str, SourceType]
-    filepath: Optional[Path] = None
-    build_system: Optional[Union[str, BuildSystem]] = None
-    sha256: Optional[str] = None
+    gamma: float = 1.0
+    marker: str = "Z;CCCCC0N*UTC"
     timestamp: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     metadata: Dict[str, Any] = field(default_factory=dict)
 
-    def __post_init__(self):
-        self._validate_fields()
-        self._convert_enums()
-
-    def _validate_fields(self):
+    def __post_init__(self) -> None:
         if not self.name or not isinstance(self.name, str):
             raise ValueError("Package name must be a non-empty string.")
-        if not self.version or not isinstance(self.version, str):
-            raise ValueError("Version must be a non-empty string.")
+        if self.gamma <= 0:
+            raise ValueError("gamma must be > 0.")
         if not isinstance(self.metadata, dict):
             raise TypeError("metadata must be a dict.")
         if not isinstance(self.timestamp, datetime):
             raise TypeError("timestamp must be a datetime object.")
+
+    @abstractmethod
+    def compute_hash(self) -> str:
+        """Berechnet den kanonischen Hash der Entität."""
+
+    @abstractmethod
+    def to_vector(self, dims: int = 8) -> np.ndarray:
+        """Liefert den gamma-skalierten NumPy-Signaturvektor."""
+
+    def sha256_payload(self, payload: Any) -> str:
+        raw = json.dumps(
+            payload,
+            sort_keys=True,
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ).encode("utf-8")
+        return hashlib.sha256(raw).hexdigest()
+
+    def apply_gamma(self, vec: np.ndarray) -> np.ndarray:
+        arr = np.asarray(vec, dtype=np.float64)
+        return np.sign(arr) * (np.abs(arr) ** self.gamma)
+
+    def to_manifest(self, dims: int = 8) -> Dict[str, Any]:
+        return {
+            "kind": self.__class__.__name__,
+            "name": self.name,
+            "marker": self.marker,
+            "gamma": float(self.gamma),
+            "timestamp": self.timestamp.isoformat(),
+            "hash": self.compute_hash(),
+            "vector": self.to_vector(dims=dims).tolist(),
+            "metadata": dict(self.metadata),
+        }
+
+
+@dataclass
+class GammaDOM3D:
+    coords: np.ndarray = field(default_factory=lambda: np.zeros(3, dtype=np.float64))
+    gamma: float = 1.0
+    marker: str = "Z;CCCCC0N*UTC"
+    dom_hash: Optional[str] = None
+    spectral_vector: Optional[np.ndarray] = None
+
+    def __post_init__(self) -> None:
+        arr = np.asarray(self.coords, dtype=np.float64)
+        if arr.shape != (3,):
+            raise ValueError(f"coords must have shape (3,), got {arr.shape}")
+        self.coords = arr
+        if self.gamma <= 0:
+            raise ValueError("gamma must be > 0")
+        if self.spectral_vector is not None:
+            self.spectral_vector = np.asarray(self.spectral_vector, dtype=np.float64)
+
+    def gamma_scaled_coords(self) -> np.ndarray:
+        return np.sign(self.coords) * (np.abs(self.coords) ** self.gamma)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "coords": self.coords.tolist(),
+            "coords_gamma": self.gamma_scaled_coords().tolist(),
+            "gamma": float(self.gamma),
+            "marker": self.marker,
+            "dom_hash": self.dom_hash,
+            "spectral_vector": self.spectral_vector.tolist() if self.spectral_vector is not None else None,
+        }
+
+
+@dataclass
+class BasePackage(AbstractAPEXSEntity):
+    version: str = "0.1.0"
+    source: Union[str, SourceType] = SourceType.LOCAL
+    filepath: Optional[Path] = None
+    build_system: Optional[Union[str, BuildSystem]] = None
+    sha256: Optional[str] = None
+    dom_3d: Optional[GammaDOM3D] = None
+    _lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        self._validate_fields()
+        self._convert_enums()
+
+    def _validate_fields(self) -> None:
+        if not self.version or not isinstance(self.version, str):
+            raise ValueError("Version must be a non-empty string.")
         if self.filepath is not None and not isinstance(self.filepath, Path):
             self.filepath = Path(self.filepath)
+        if self.dom_3d is not None and not isinstance(self.dom_3d, GammaDOM3D):
+            raise TypeError("dom_3d must be a GammaDOM3D instance.")
 
-    def _convert_enums(self):
+    def _convert_enums(self) -> None:
         if isinstance(self.source, str):
             try:
                 self.source = SourceType(self.source.lower())
@@ -93,7 +186,7 @@ class BasePackage:
         elif not isinstance(self.source, SourceType):
             raise TypeError("source must be a string or SourceType Enum.")
 
-        if self.build_system:
+        if self.build_system is not None:
             if isinstance(self.build_system, str):
                 try:
                     self.build_system = BuildSystem(self.build_system.lower())
@@ -116,11 +209,13 @@ class BasePackage:
     def set_metadata(self, key: str, value: Any) -> None:
         if not isinstance(key, str):
             raise TypeError("Metadata key must be a string.")
-        self.metadata[key] = value
+        with self._lock:
+            self.metadata[key] = value
         logging.debug(f"Metadata '{key}' set for package '{self.name}'.")
 
     def get_metadata(self, key: str, default: Any = None) -> Any:
-        return self.metadata.get(key, default)
+        with self._lock:
+            return self.metadata.get(key, default)
 
     async def calculate_sha256(self, force: bool = False) -> Optional[str]:
         if self.sha256 is not None and not force:
@@ -137,22 +232,59 @@ class BasePackage:
             with open(self.filepath, "rb") as f:
                 while chunk := await asyncio.to_thread(f.read, 65536):
                     h.update(chunk)
-            self.sha256 = h.hexdigest()
-            logging.info(f"SHA256 calculated for '{self.name}': {self.sha256}")
-            return self.sha256
+            digest = h.hexdigest()
+            with self._lock:
+                self.sha256 = digest
+            logging.info(f"SHA256 calculated for '{self.name}': {digest}")
+            return digest
         except Exception as e:
             logging.error(f"Error calculating SHA256 for '{self.name}': {e}")
             return None
 
+    def compute_hash(self) -> str:
+        with self._lock:
+            return self.sha256_payload(
+                {
+                    "name": self.name,
+                    "version": self.version,
+                    "source": self.source.value,
+                    "build_system": self.build_system.value if self.build_system else None,
+                    "sha256": self.sha256,
+                    "dom_hash": self.dom_3d.dom_hash if self.dom_3d else None,
+                    "marker": self.marker,
+                }
+            )
+
+    def to_vector(self, dims: int = 8) -> np.ndarray:
+        with self._lock:
+            if self.dom_3d and self.dom_3d.spectral_vector is not None:
+                base = np.asarray(self.dom_3d.spectral_vector, dtype=np.float64).ravel()
+            elif self.dom_3d:
+                base = self.dom_3d.gamma_scaled_coords()
+            else:
+                base = np.ones(3, dtype=np.float64)
+            vec = np.zeros(dims, dtype=np.float64)
+            n = min(dims, base.size)
+            vec[:n] = base[:n]
+            return self.apply_gamma(vec)
+
     def to_json_dict(self) -> Dict[str, Any]:
-        d = asdict(self)
-        d["filepath"] = str(self.filepath) if self.filepath else None
-        d["timestamp"] = self.timestamp.isoformat()
-        if isinstance(d["source"], Enum):
-            d["source"] = d["source"].value
-        if isinstance(d["build_system"], Enum):
-            d["build_system"] = d["build_system"].value
-        return d
+        with self._lock:
+            return {
+                "name": self.name,
+                "version": self.version,
+                "source": self.source.value if isinstance(self.source, Enum) else str(self.source),
+                "filepath": str(self.filepath) if self.filepath else None,
+                "build_system": (
+                    self.build_system.value if isinstance(self.build_system, Enum) else self.build_system
+                ),
+                "sha256": self.sha256,
+                "marker": self.marker,
+                "gamma": float(self.gamma),
+                "timestamp": self.timestamp.isoformat(),
+                "dom_3d": self.dom_3d.to_dict() if self.dom_3d else None,
+                "metadata": dict(self.metadata),
+            }
 
     def to_json(self) -> str:
         return json.dumps(self.to_json_dict(), indent=2, ensure_ascii=False)
@@ -163,6 +295,7 @@ class BasePackage:
         d["build_system"] = d["build_system"] or ""
         d["sha256"] = d["sha256"] or ""
         meta = d.pop("metadata", {})
+        d.pop("dom_3d", None)
         for k, v in meta.items():
             d[f"{meta_prefix}{k}"] = v
         return d
@@ -233,9 +366,9 @@ class BasePackage:
         if build_func and asyncio.iscoroutinefunction(build_func):
             await build_func()
         else:
-            logging.warning(
-                f"No specific async build method found for '{self.build_system.value}'."
-            )
+            msg = f"No specific async build method found for '{self.build_system.value}'."
+            logging.warning(msg)
+            raise NotImplementedError(msg)
 
     async def _build_make(self):
         src_dir = self._source_dir()
