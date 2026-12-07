@@ -1,18 +1,10 @@
 from datetime import datetime, timezone
+from enum import Enum
 from pathlib import Path
-import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog
 
 from base_package import BasePackage
-
-try:
-    from IPython.terminal.embed import InteractiveShellEmbed
-
-    HAS_IPYTHON = True
-except ImportError:
-    InteractiveShellEmbed = None
-    HAS_IPYTHON = False
 
 
 class PackageGUI:
@@ -23,7 +15,6 @@ class PackageGUI:
         self.packages: list[BasePackage] = []
         self.filepath: Path | None = None
         self.temp_metadata: dict[str, str] = {}
-        self._ipython_thread: threading.Thread | None = None
 
         self.name_var = tk.StringVar()
         self.version_var = tk.StringVar()
@@ -32,7 +23,6 @@ class PackageGUI:
         self.file_label_var = tk.StringVar(value="Keine Datei gewählt")
 
         self._build_gui()
-        self.master.protocol("WM_DELETE_WINDOW", self._on_close)
 
     def _build_gui(self) -> None:
         fields = [
@@ -63,48 +53,12 @@ class PackageGUI:
             ("Pakete anzeigen", self.show_packages),
             ("Pakete exportieren (JSON)", self.export_json),
             ("Pakete exportieren (CSV)", self.export_csv),
-            ("IPython-Shell öffnen", self.open_ipython_shell),
         ]
 
         for offset, (text, cmd) in enumerate(buttons, start=1):
             tk.Button(self.master, text=text, command=cmd, width=28).grid(
                 row=base_row + offset, column=0, columnspan=2, pady=2
             )
-
-    def open_ipython_shell(self) -> None:
-        if not HAS_IPYTHON or InteractiveShellEmbed is None:
-            messagebox.showwarning(
-                "IPython fehlt",
-                "Das Paket 'ipython' ist nicht installiert. Installiere es mit: pip install ipython",
-            )
-            return
-
-        if self._ipython_thread and self._ipython_thread.is_alive():
-            messagebox.showinfo("IPython", "Die IPython-Shell läuft bereits im Terminal.")
-            return
-
-        ns = {
-            "gui": self,
-            "master": self.master,
-            "packages": self.packages,
-            "BasePackage": BasePackage,
-        }
-
-        def _run_shell() -> None:
-            shell = InteractiveShellEmbed(
-                banner1=(
-                    "\n=== APEXS IPython Shell ===\n"
-                    "Verfügbar: gui, master, packages, BasePackage\n"
-                ),
-                exit_msg="IPython-Shell beendet.",
-            )
-            shell(local_ns=ns)
-
-        self._ipython_thread = threading.Thread(target=_run_shell, daemon=True)
-        self._ipython_thread.start()
-
-    def _on_close(self) -> None:
-        self.master.destroy()
 
     def choose_file(self) -> None:
         path = filedialog.askopenfilename()
@@ -142,21 +96,35 @@ class PackageGUI:
             messagebox.showerror("Fehler", "Bitte Name, Version und Source angeben!")
             return
 
-        pkg = BasePackage(
-            name=name,
-            version=version,
-            source=source,
-            filepath=self.filepath,
-            build_system=build_system,
-            timestamp=datetime.now(timezone.utc),
-        )
+        try:
+            pkg = BasePackage(
+                name=name,
+                version=version,
+                source=source,
+                filepath=self.filepath,
+                build_system=build_system,
+                timestamp=datetime.now(timezone.utc),
+            )
+        except Exception as exc:
+            messagebox.showerror("Fehler", f"Ungültige Paketdaten:\n{exc}")
+            return
 
         for k, v in self.temp_metadata.items():
             pkg.set_metadata(k, v)
 
         if pkg.filepath and pkg.filepath.is_file():
-            pkg.calculate_all_hashes()
-            info = f"SHA256: {pkg.sha256}\nSHA1: {pkg.sha1}\nMD5: {pkg.md5}"
+            if hasattr(pkg, "calculate_all_hashes"):
+                pkg.calculate_all_hashes()
+                info = (
+                    f"SHA256: {pkg.sha256}\n"
+                    f"SHA1: {getattr(pkg, 'sha1', '-')}\n"
+                    f"MD5: {getattr(pkg, 'md5', '-')}"
+                )
+            elif hasattr(pkg, "calculate_sha256"):
+                sha256 = pkg.calculate_sha256()
+                info = f"SHA256: {sha256}"
+            else:
+                info = "Keine Hash-Methode auf BasePackage gefunden."
         else:
             info = "Keine Datei gewählt oder Datei existiert nicht."
 
@@ -170,10 +138,17 @@ class PackageGUI:
             messagebox.showinfo("Pakete", "Keine Pakete vorhanden.")
             return
 
-        lines = [
-            f"{p.name} {p.version} | {p.source} | {p.build_system or '-'} | {p.timestamp.strftime('%Y-%m-%d')}"
-            for p in self.packages
-        ]
+        lines = []
+        for p in self.packages:
+            src = p.source.value if isinstance(p.source, Enum) else p.source
+            bs = (
+                p.build_system.value
+                if isinstance(p.build_system, Enum)
+                else (p.build_system or "-")
+            )
+            lines.append(
+                f"{p.name} {p.version} | {src} | {bs} | {p.timestamp.strftime('%Y-%m-%d')}"
+            )
         messagebox.showinfo("Pakete", "\n".join(lines))
 
     def export_json(self) -> None:
