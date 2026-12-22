@@ -71,11 +71,5 @@
     - Rendert Templates (z.B. mit Jinja2)
     - Orchestriert Build-Prozesse
     - Zentrale Verwaltung von Status & Logs
-    - API-gesteuert (CLI, GUI, Webservice)
-    
-    **git bit und kein shit** 
-    
-    Für Anregungen, Issues oder Pull Requests – gerne im Repo melden!
-    
-    Wenn du bestimmte Abschnitte noch ausführlicher oder technischer möchtest, sag gern Bescheid!
+    - API-gesteuert (CLI, GUI, Webservices
     
