@@ -1,10 +1,21 @@
 {
   "manifest_version": 3,
-  "name": "APEXS 3D-DOM NLP Viewer",
-  "version": "0.2.0",
-  "description": "3D DOM spatializer with local NLP search and APEXS/JanServer manifest export.",
-  "permissions": ["activeTab", "scripting", "sidePanel", "storage"],
-  "host_permissions": ["<all_urls>", "http://127.0.0.1/*", "http://localhost/*"],
+  "name": "APEXS Universal Pkg Editor (ORM / DOM / ipynb)",
+  "version": "0.3.0",
+  "description": "Universeller Paket-Editor für DOM-Graphen, ORM-Modelle und Jupyter-Notebooks (.ipynb) mit APEXS- und Loopback-Runtime-Bridge.",
+  "permissions": [
+    "activeTab",
+    "contextMenus",
+    "downloads",
+    "scripting",
+    "sidePanel",
+    "storage"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1/*",
+    "http://localhost/*",
+    "<all_urls>"
+  ],
   "background": {
     "service_worker": "background.js",
     "type": "module"
@@ -13,6 +24,12 @@
     "default_path": "panel.html"
   },
   "action": {
-    "default_title": "APEXS 3D-DOM NLP"
-  }
+    "default_title": "APEXS Pkg Editor"
+  },
+  "web_accessible_resources": [
+    {
+      "resources": ["schemas/*.json", "templates/*.ipynb"],
+      "matches": ["http://127.0.0.1/*", "http://localhost/*"]
+    }
+  ]
 }
