@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68.0", "wheel"]
+requires = ["setuptools>=68.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -17,6 +17,18 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+db = [
+  "sqlalchemy>=2.0",
+]
+ml = [
+  "pandas>=2.0",
+  "torch>=2.1",
+]
+server = [
+  "fastapi>=0.110",
+  "uvicorn>=0.27",
+  "jinja2>=3.1",
+]
 ipython = [
   "ipython>=8.20.0",
 ]
@@ -25,13 +37,19 @@ dev = [
 ]
 
 [project.scripts]
+apexs = "apexs.cli:main"
 apexs-tui = "apexs.tui:main"
 apexs-gui = "apexs.gui:main"
 
 [project.urls]
 Homepage = "https://v1rtu4lyz1um.com/"
 Repository = "https://github.com/M4tth4ck333/apexs"
+Issues = "https://github.com/M4tth4ck333/apexs/issues"
 
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["apexs*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
