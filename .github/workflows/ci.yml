@@ -1,46 +1,59 @@
-name: APEX Package Manager CI
+name: CI
 
 on:
   push:
-    branches: [ "main" ]
+    branches: [main, master]
   pull_request:
-    branches: [ "main" ]
-
-permissions:
-  contents: read
+  workflow_dispatch:
 
 jobs:
-  build-and-test:
+  python:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12"]
 
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout
+        uses: actions/checkout@v4
 
-      - name: Set up Python 3.10
+      - name: Setup Python
         uses: actions/setup-python@v5
         with:
-          python-version: "3.10"
+          python-version: ${{ matrix.python-version }}
           cache: "pip"
+          cache-dependency-path: |
+            pyproject.toml
 
-      - name: Install system build tools for runtime tests
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends make cmake ninja-build git
-
-      - name: Install dependencies
+      - name: Install apexs (dev, ipython, flask) & flake8
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt pytest flake8
+          pip install -e ".[dev,ipython]" flask flake8
 
-      - name: Lint syntax and fatal errors with flake8
+      - name: Verify optional IPython & Flask imports
+        run: |
+          python -c "import IPython, flask; print('IPython:', IPython.__version__, 'Flask:', flask.__version__)"
+
+      - name: Lint syntax & critical errors with flake8
         run: |
           flake8 . --count --select=E9,F63,F7,F82 --show-source --statistics
-          flake8 . --count --exit-zero --max-complexity=10 --max-line-length=127 --statistics
+          flake8 . --count --exit-zero --max-complexity=15 --max-line-length=120 --statistics
 
-      - name: Install package in isolated/target environment
-        run: |
-          pip install --no-deps --no-build-isolation .
+      - name: Run pytest
+        run: pytest -q
 
-      - name: Run unit and runtime integration tests
+  extension-manifest:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Validate Chromium extension manifest if present
         run: |
-          pytest -v
+          if [ -f extension/manifest.json ]; then
+            python -m json.tool extension/manifest.json > /dev/null
+            echo "manifest.json OK"
+          else
+            echo "No extension/manifest.json, skipping"
+          fi
