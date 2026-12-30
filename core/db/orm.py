@@ -311,7 +311,50 @@ class BasePackage(AbstractAPEXSEntity):
                 "dom_3d": self.dom_3d.to_dict() if self.dom_3d else None,
                 "metadata": dict(self.metadata),
             }
+            
+    def pkg_to_ipynb(pkg: BasePackage, extra_cells: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
+    manifest = pkg.to_manifest(dims=8)
+    cells: List[Dict[str, Any]] = [
+        {
+            "cell_type": "markdown",
+            "metadata": {},
+            "source": [
+                f"# APEXS Package: `{pkg.name}` v{pkg.version}\n",
+                f"- Source: `{pkg.source.value if isinstance(pkg.source, Enum) else pkg.source}`\n",
+                f"- Build system: `{pkg.build_system.value if isinstance(pkg.build_system, Enum) else (pkg.build_system or 'none')}`\n",
+                f"- Hash: `{manifest['hash']}`\n",
+            ],
+        },
+        {
+            "cell_type": "code",
+            "execution_count": None,
+            "metadata": {"tags": ["apexs-manifest"]},
+            "outputs": [],
+            "source": [
+                "import json\n",
+                f"PKG_MANIFEST = json.loads({json.dumps(json.dumps(manifest, ensure_ascii=False))})\n",
+                "PKG_MANIFEST['name'], PKG_MANIFEST['version']\n",
+            ],
+        },
+    ]
+    if extra_cells:
+        cells.extend(extra_cells)
 
+    return {
+        "nbformat": 4,
+        "nbformat_minor": 5,
+        "metadata": {
+            "kernelspec": {"name": "python3", "display_name": "Python 3"},
+            "apexs": {
+                "schema": "apexs.pkg.v1",
+                "hash": manifest["hash"],
+                "marker": pkg.marker,
+                "gamma": float(pkg.gamma),
+                "dom_3d": pkg.dom_3d.to_dict() if pkg.dom_3d else None,
+            },
+        },
+        "cells": cells,
+    }
     def to_json(self) -> str:
         return json.dumps(self.to_dict(), indent=2, ensure_ascii=False)
 
