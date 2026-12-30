@@ -425,3 +425,31 @@ def setup_system_logging(log_level=DEFAULT_LOG_LEVEL):
         ],
     )
     logging.getLogger(__name__).info("System logging initialized.")
+async def _run_subprocess(
+        self, args: List[str], cwd: Optional[Path] = None, timeout: float = 120.0
+    ) -> str:
+        proc = await asyncio.create_subprocess_exec(
+            *args,
+            cwd=str(cwd) if cwd else None,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        try:
+            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+        except asyncio.TimeoutError as exc:
+            proc.kill()
+            await proc.communicate()
+            raise RuntimeError(f"Command timed out ({timeout}s): {' '.join(args)}") from exc
+        out_str = stdout.decode(errors="replace").strip()
+        err_str = stderr.decode(errors="replace").strip()
+        if proc.returncode != 0:
+            raise RuntimeError(f"Command failed ({' '.join(args)}): {err_str}")
+        return out_str
+
+    async def _build_alien(self) -> None:
+        alien_bin = _resolve_binary("alien")
+        if not self.filepath or not self.filepath.is_file():
+            raise FileNotFoundError(f"Alien requires a package file for '{self.name}'.")
+        target_flag = self.get_metadata("alien_target") or "--to-tgz"
+        out = await self._run_subprocess([alien_bin, target_flag, str(self.filepath)])
+        logging.info(f"Alien conversion for '{self.name}' successful:\n{out}")
