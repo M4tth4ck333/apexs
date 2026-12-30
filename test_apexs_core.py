@@ -57,7 +57,20 @@ def test_base_package_hash_vector_and_exports(tmp_path: Path) -> None:
     assert loaded[0]["name"] == "demo-pkg"
     assert loaded[0]["dom_3d"]["dom_hash"] == "dom-hash-1"
     assert csv_path.exists() and "demo-pkg" in csv_path.read_text(encoding="utf-8")
+import csv
 
+@classmethod
+def export_to_csv(cls, packages: list["BasePackage"], filepath: Path) -> None:
+    rows = [p.to_csv_dict() for p in packages]
+    if not rows:
+        filepath.write_text("", encoding="utf-8")
+        return
+    fieldnames = sorted({k for row in rows for k in row.keys()})
+    with open(filepath, "w", encoding="utf-8", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=fieldnames)
+        writer.writeheader()
+        writer.writerows(rows)
+        
 
 def test_invalid_source_raises() -> None:
     with pytest.raises(ValueError):
