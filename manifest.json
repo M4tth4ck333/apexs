@@ -1,0 +1,17 @@
+{
+  "manifest_version": 3,
+  "name": "APEXS 3D-DOM NLP Viewer",
+  "version": "0.1.0",
+  "description": "3D DOM spatializer with client-side NLP query & APEXS manifest export.",
+  "permissions": ["activeTab", "scripting", "sidePanel", "storage"],
+  "host_permissions": ["<all_urls>"],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "side_panel": {
+    "default_path": "panel.html"
+  },
+  "action": {
+    "default_title": "Open 3D-DOM NLP Viewer"
+  }
+}
